@@ -5,6 +5,37 @@ module.exports = async function handler(req, res) {
 
   const type = String(req.query.type || '');
   try {
+
+    if (type === 'stock-history' || type === 'mutual-fund-history') {
+      const requested = Number(req.query.days || 30);
+      const days = [7,30,90,180,365].includes(requested) ? requested : 30;
+      const cutoff = new Date(Date.now() - (days - 1)*86400000).toISOString().slice(0,10);
+      let points = [];
+      if (type === 'stock-history') {
+        const symbol = String(req.query.symbol || '').trim().toUpperCase();
+        if (!/^[A-Z0-9.^_-]{1,30}$/.test(symbol) || !/\.(NS|BO)$/.test(symbol)) return res.status(400).json({error:'Use an Indian NSE/BSE ticker ending .NS or .BO.'});
+        const range = days<=30?'1mo':days<=90?'3mo':days<=180?'6mo':'1y';
+        const response = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range='+range+'&interval=1d',{headers:{'User-Agent':'Mozilla/5.0'},signal:AbortSignal.timeout(12000)});
+        if(!response.ok) throw new Error('Stock history provider returned '+response.status);
+        const data = (await response.json())?.chart?.result?.[0];
+        if(data?.meta?.currency!=='INR') throw new Error('INR history unavailable');
+        const closes=data?.indicators?.quote?.[0]?.close||[];
+        points=(data.timestamp||[]).map((t,i)=>({day:new Date(t*1000+19800000).toISOString().slice(0,10),price:Number(closes[i])}));
+      } else {
+        const code=String(req.query.schemeCode||'').trim();
+        if(!/^\d{4,10}$/.test(code)) return res.status(400).json({error:'Enter a valid AMFI scheme code.'});
+        const response=await fetch('https://api.mfapi.in/mf/'+encodeURIComponent(code),{signal:AbortSignal.timeout(12000)});
+        if(!response.ok) throw new Error('NAV history provider returned '+response.status);
+        const data=await response.json();
+        points=(data.data||[]).map(p=>({day:String(p.date||'').split('-').reverse().join('-'),price:Number(p.nav)}));
+      }
+      const unique=new Map();
+      for(const p of points)if(/^\d{4}-\d{2}-\d{2}$/.test(p.day)&&p.day>=cutoff&&Number.isFinite(p.price)&&p.price>0)unique.set(p.day,p);
+      points=[...unique.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-366);
+      if(!points.length)throw new Error('No historical prices found in this range.');
+      return res.status(200).json({points,currency:'INR',source:type==='stock-history'?'Yahoo Finance':'AMFI NAV via MFapi.in'});
+    }
+
     if (type === 'stock') {
       const symbol = String(req.query.symbol || '').trim().toUpperCase();
       if (!/^[A-Z0-9.^_-]{1,30}$/.test(symbol) || !/\.(NS|BO)$/.test(symbol)) {
