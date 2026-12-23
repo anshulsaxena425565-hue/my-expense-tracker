@@ -1208,7 +1208,13 @@ function resolvePeople(members,rows){
  }else if(r.kind==='settlement'){r.from=key(r.from);r.to=key(r.to)}
  }
 }
-async function publishName(id,name){
+const publishing=new Map();
+function publishName(id,name){
+ const key=id+':'+user.$id;
+ if(!publishing.has(key))publishing.set(key,saveProfile(id,name).finally(()=>publishing.delete(key)));
+ return publishing.get(key)
+}
+async function saveProfile(id,name){
  const uid=user.$id,role=aw.Role.user(uid);
  await ledger(id,'profile',{uid,name},[aw.Permission.read(aw.Role.team(id)),aw.Permission.update(role),aw.Permission.delete(aw.Role.team(id))])
 }
@@ -1219,7 +1225,7 @@ function status(){return st.error?'<span class="sp-status error"><i class="ph ph
 async function pages(fetch,key){const result=[];let cursor;for(;;){const queries=[aw.Query.limit(100)];if(cursor)queries.push(aw.Query.cursorAfter(cursor));const page=await fetch(queries);const items=page[key]||[];result.push(...items);if(items.length<100)break;cursor=items.at(-1).$id}return result}
 async function loadGroups(){return (await pages(queries=>teamService().list({queries}),'teams')).filter(t=>t.$id.startsWith(PREFIX)&&t.name.startsWith(NAME_PREFIX))}
 async function loadGroup(id){const [members,raw]=await Promise.all([pages(queries=>teamService().listMemberships({teamId:id,queries}),'memberships'),pages(queries=>tablesDB.listRows({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,queries:[aw.Query.equal('groupId',id),...queries]}),'rows')]);const rows=raw.map(r=>decode(r,id)).filter(Boolean).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.updated||'').localeCompare(String(a.updated||'')));if(user&&members.some(m=>m.userId===user.$id&&memberActive(m))&&!rows.some(r=>r.kind==='profile'&&r.uid===user.$id)&&cleanName(user.name)){
- try{await publishName(id,cleanName(user.name))}catch{}
+ try{const name=cleanName(user.name),uid=user.$id;await publishName(id,name);rows.push({kind:'profile',uid,name})}catch{st.nameError=id}
  }
  resolvePeople(members,rows);return {members,rows,warn:raw.length-rows.length}}
 async function refresh({quiet=false,groups=true}={}){
@@ -1269,7 +1275,7 @@ function render(){
  const removed=[...sum.balance.entries()].filter(([id])=>!st.members.some(m=>m.userId===id)).map(([id,v])=>'<div class="sp-row"><span class="sp-avatar">?</span><div class="sp-copy"><strong>'+h(displayName(id,map))+'</strong><small>Former member</small>'+memberInfo(id)+'</div>'+memberNet(id)+'</div>').join('');
  const transfers=sum.transfers.map((t,i)=>'<div class="sp-row sp-transfer"><span class="sp-icon" style="--sp-cat-bg:#d9f4e8;--sp-cat-fg:#168060"><i class="ph ph-arrows-left-right"></i></span><div class="sp-copy"><strong>'+h(displayName(t.from,map))+' <i class="ph ph-arrow-right"></i> '+h(displayName(t.to,map))+'</strong><span class="sp-amount">'+h(ru(t.amount))+'</span></div><button class="secondary" data-sp-settle="'+i+'">Settle</button></div>').join('');
 
- const meta=metadata(),dateLabel=groupDateLabel(meta);
+ const meta=metadata(),dateLabel=groupDateLabel(meta);if(st.rows.some(r=>r.kind==='profile'&&r.uid===user.$id))st.nameError=null;
  const tabs=[['expenses','receipt','Expenses'],['actions','users-three','People'],['summary','chart-pie-slice','Summary'],['balances','arrows-left-right','Balances']];
  const groupStats='<div class="sp-overview"><div class="sp-stat"><span class="sp-stat-icon"><i class="ph ph-wallet"></i></span><small>Group expenses</small><strong>'+h(ru(sum.total))+'</strong><small>'+sum.count+' expense'+(sum.count===1?'':'s')+'</small></div><div class="sp-stat share"><span class="sp-stat-icon"><i class="ph ph-chart-pie-slice"></i></span><small>Your share</small><strong>'+h(ru(myShare))+'</strong><small>All time</small></div><div class="sp-stat balance '+(me<0?'owes':'')+'"><span class="sp-stat-icon"><i class="ph ph-'+(me<0?'arrow-up-right':me>0?'arrow-down-left':'check-circle')+'"></i></span><small>'+(!me?'Your balance':me>0?'You are owed':'You owe')+'</small><strong>'+h(ru(Math.abs(me)))+'</strong><small>'+(!me?'All settled':'Net after settlements')+'</small></div></div>';
  const peoplePanel='<div class="sp-panel"><div class="sp-header"><h3><i class="ph ph-users-three"></i> Group members</h3><span class="sp-muted">'+activeMembers().length+' joined</span></div>'+memberRows+removed+'</div>';
@@ -1279,7 +1285,7 @@ function render(){
  const activityPanel='<div class="sp-panel sp-activity-panel"><div class="sp-header"><h3><i class="ph ph-receipt"></i> Expense history</h3><span class="sp-muted">'+h(ru(sum.settled))+' settled</span></div><div class="sp-filters"><input id="spSearch" placeholder="Search expenses" value="'+h(st.query)+'" aria-label="Search shared expenses"><select id="spCategoryFilter" aria-label="Category filter"><option value="">All categories</option><option value="__settlement">Settlements</option>'+sharedCats().map(c=>'<option value="'+h(c)+'">'+h(c)+'</option>').join('')+'</select></div><div id="spActivity" class="sp-list">'+contentRows(sum)+'</div></div>';
  const firstExpense='<div class="sp-first"><div class="sp-first-pic"><i class="ph ph-receipt"></i></div><h3>Start tracking together</h3><p>Add your first bill. Pocket divides the cost and calculates who owes whom automatically.</p><button class="primary" data-sp-action="expense"><i class="ph ph-plus-circle"></i> Add first expense</button>'+(admins()&&activeMembers().length<=1?'<button class="secondary" data-sp-action="invite"><i class="ph ph-whatsapp-logo"></i> Invite friends</button>':'')+'</div>';
  const tabBody=st.tab==='actions'?peopleTab:st.tab==='summary'?summaryView():st.tab==='balances'?balancesPanel:sum.count||sum.settled?activityPanel:firstExpense;
- el('spContent').innerHTML='<div class="sp-panel sp-detail"><div class="sp-workspace-head"><div class="sp-group-cover sp-art '+groupArt(st.group)+'" aria-hidden="true"></div><div class="sp-workspace-info">'+groupTypeMarkup(meta?.type||'other')+'<h2 class="sp-headline">'+h(groupTitle(st.group))+'</h2><div class="sp-group-meta"><span><i class="ph ph-users"></i> '+activeMembers().length+' member'+(activeMembers().length===1?'':'s')+'</span>'+(dateLabel?'<span><i class="ph ph-calendar"></i> '+h(dateLabel)+'</span>':'')+status()+'</div><div class="sp-toolbar">'+(admins()?'<button class="secondary" data-sp-action="invite"><i class="ph ph-whatsapp-logo"></i> Invite</button>':'')+'<button class="primary" data-sp-action="expense"><i class="ph ph-plus"></i> Add expense</button></div></div></div>'+groupStats+(st.warn?'<p class="sp-muted">'+st.warn+' invalid or improperly shared records excluded. Refresh or contact support.</p>':'')+'<nav class="sp-tabs" aria-label="Group views">'+tabs.map(([k,ico,label])=>'<button type="button" data-sp-tab="'+k+'" aria-pressed="'+(st.tab===k)+'"><i class="ph ph-'+ico+'"></i><span>'+label+'</span></button>').join('')+'</nav><div class="sp-tab-content">'+tabBody+'</div></div>';
+ el('spContent').innerHTML='<div class="sp-panel sp-detail"><div class="sp-workspace-head"><div class="sp-group-cover sp-art '+groupArt(st.group)+'" aria-hidden="true"></div><div class="sp-workspace-info">'+groupTypeMarkup(meta?.type||'other')+'<h2 class="sp-headline">'+h(groupTitle(st.group))+'</h2><div class="sp-group-meta"><span><i class="ph ph-users"></i> '+activeMembers().length+' member'+(activeMembers().length===1?'':'s')+'</span>'+(dateLabel?'<span><i class="ph ph-calendar"></i> '+h(dateLabel)+'</span>':'')+status()+'</div><div class="sp-toolbar">'+(admins()?'<button class="secondary" data-sp-action="invite"><i class="ph ph-whatsapp-logo"></i> Invite</button>':'')+'<button class="primary" data-sp-action="expense"><i class="ph ph-plus"></i> Add expense</button></div></div></div>'+groupStats+(st.nameError===st.group.$id?'<button class="secondary" data-sp-action="myname">Name sync failed · Set my group name</button>':'')+(st.warn?'<p class="sp-muted">'+st.warn+' invalid or improperly shared records excluded. Refresh or contact support.</p>':'')+'<nav class="sp-tabs" aria-label="Group views">'+tabs.map(([k,ico,label])=>'<button type="button" data-sp-tab="'+k+'" aria-pressed="'+(st.tab===k)+'"><i class="ph ph-'+ico+'"></i><span>'+label+'</span></button>').join('')+'</nav><div class="sp-tab-content">'+tabBody+'</div></div>';
  if(el('spCategoryFilter')){el('spCategoryFilter').value=st.filter;el('spCategoryFilter').onchange=e=>{st.filter=e.target.value;el('spActivity').innerHTML=contentRows(sum)};el('spSearch').oninput=e=>{st.query=e.target.value;el('spActivity').innerHTML=contentRows(sum)}}
  if(el('spSummaryFrom')){el('spSummaryFrom').onchange=e=>{st.summaryFrom=e.target.value;render()};el('spSummaryTo').onchange=e=>{st.summaryTo=e.target.value;render()}}
 }
@@ -1498,7 +1504,23 @@ async function acceptInvite(){const info=g.__pocketSplitInvite;if(!info)return f
  inviteTarget=info.teamId;toast('Group invitation accepted. If you are new, use Forgot password to set a password for future sign-ins.');return true
  }catch(e){toast('Could not accept invitation: '+(e.message||'Ask the owner for a new link.'));return false}}
 async function hasGroups(){try{return !!(await loadGroups()).length}catch{return false}}
-function afterLogin(){if(inviteTarget){const id=inviteTarget;inviteTarget=null;goPage('split');selectGroupAfterOpen(id)}else if(hasPendingJoin()){handlePendingJoin()}else if(el('page-split')?.classList.contains('active'))goPage('split')}
+async function syncAccountNames(){
+ const uid=user?.$id,name=cleanName(user?.name);
+ if(!uid||!name)return;
+ const groups=await loadGroups();
+ if(!groups.length||user?.$id!==uid)return;
+ const profiles=await pages(queries=>tablesDB.listRows({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,queries:[aw.Query.equal('kind','profile'),...queries]}),'rows');
+ for(const team of groups){
+ if(user?.$id!==uid)return;
+ const id=team.$id;
+ if(id===st.selected&&st.open||profiles.some(row=>row.groupId===id&&decode(row,id)?.uid===uid))continue;
+ try{
+ const members=await pages(queries=>teamService().listMemberships({teamId:id,queries}),'memberships');
+ if(user?.$id===uid&&members.some(m=>m.userId===uid&&memberActive(m)))await publishName(id,name);
+ }catch{console.warn('Pocket will retry name sync when the group opens.')}
+ }
+}
+function afterLogin(){syncAccountNames().catch(()=>console.warn('Pocket name sync deferred.'));if(inviteTarget){const id=inviteTarget;inviteTarget=null;goPage('split');selectGroupAfterOpen(id)}else if(hasPendingJoin()){handlePendingJoin()}else if(el('page-split')?.classList.contains('active'))goPage('split')}
 function selectGroupAfterOpen(id){st.selected=id;st.tab='expenses';const pending=st.refreshing;Promise.resolve(pending).then(()=>{st.selected=id;return refresh()})}
 g.PocketSplit={init,open,close,reset,acceptInvite,hasGroups,hasPendingJoin,afterLogin,allocate,summarize,decode,cent};
 if(typeof module!=='undefined')module.exports=g.PocketSplit;
