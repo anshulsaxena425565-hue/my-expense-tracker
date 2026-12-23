@@ -856,6 +856,32 @@ input,select,textarea{accent-color:#6558e8}
  #spDialog .sp-person-grid{gap:6px}#spDialog .sp-expense-main,#spDialog .sp-split-section,#spDialog .sp-trip-dates{padding:11px;gap:10px}
  #spDialog .sp-form-actions{position:sticky;bottom:-15px;background:white;padding:10px 0 3px;z-index:2}#spDialog .sp-form-actions #spSubmit{flex:1}
 }
+
+#page-split .sp-mini,#page-split .sp-danger{border:1px solid #e2ddfb;background:#f5f3ff;border-radius:10px;color:#5441b5;padding:9px 10px;font-weight:700;font-size:12px;margin:6px 0;cursor:pointer}
+#page-split .sp-danger{color:#b42648;background:#fff5f6;border-color:#f5ced6;padding:13px;order:10}
+#spDialog:has(#confirmGroup) #spSubmit{background:#bd2747}
+#page-split .sp-people-welcome{display:none}
+#page-split .sp-tab-content>[data-sp-action=manual]{padding:14px;border-radius:13px;background:#6248d5;color:white}
+@media(max-width:650px){
+#page-split.has-group .sp-hero{padding:0;background:none;box-shadow:none;border:0;margin-bottom:10px}
+#page-split.has-group .sp-hero-copy>h2,#page-split.has-group .sp-hero-copy>p,#page-split.has-group .sp-private-note{display:none}
+#page-split .sp-layout,#page-split .sp-tab-content,#page-split .sp-summary-layout,#spDialog form,#spFields{grid-template-columns:minmax(0,1fr)}
+#page-split .sp-layout{gap:10px}
+#page-split .sp-side{padding:8px 10px}
+#page-split .sp-group{flex-basis:154px;padding:6px}
+#page-split .sp-group .sp-art{width:38px;flex-basis:38px}
+#page-split .sp-workspace-head{display:block;position:relative;background:linear-gradient(130deg,#f0ebff,#e0f6f2);padding:14px;border:0}
+#page-split .sp-group-cover{position:absolute;top:14px;right:14px;width:68px;height:68px;min-height:0;border-radius:18px}
+#page-split .sp-workspace-info .sp-headline,#page-split .sp-group-meta{margin-right:74px}
+#page-split .sp-workspace-info .sp-headline{font-size:22px}
+#page-split .sp-toolbar{margin-top:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+#page-split .sp-toolbar button{padding:11px 5px;font-size:12px;justify-content:center}
+#page-split .sp-stat strong{font-size:clamp(12px,3.6vw,17px);overflow-wrap:anywhere}
+#page-split .sp-tabs button{font-size:clamp(9px,2.7vw,12px)}
+#page-split .sp-people-tools{display:grid;grid-template-columns:1fr 1fr}
+#spDialog form{padding:13px}#spDialog .sp-field,#spDialog .sp-person-card,#spDialog .sp-split-section,#spDialog .sp-expense-main{min-width:0}
+#spDialog .sp-form-actions{bottom:-13px;padding:10px 0}
+}
 </style></head>
 <body>
 <div id="auth" class="auth-screen">
@@ -1147,6 +1173,10 @@ function initCalc(){
 function decode(row,groupId){
  if(row.groupId!==groupId||!row.$permissions?.includes('read("team:'+groupId+'")'))return null;
  try{const p=JSON.parse(row.payload),r={...p,id:row.$id,kind:row.kind,updated:row.$updatedAt};
+ if(['guest','profile'].includes(r.kind)){
+ if(!cleanName(r.name)||r.name.length>80)return null;
+ return r.kind==='guest'?(r.id.startsWith('g_')&&(!r.linked||validId(r.linked))&&row.$permissions.includes('update("team:'+groupId+'/owner")')?r:null):(validId(r.uid)&&row.$permissions.includes('update("user:'+r.uid+'")')?r:null)
+ }
  if(r.kind==='groupmeta')return groupMetaValid(r)?r:null;
  if(r.kind==='category')return typeof r.name==='string'&&r.name.trim()&&r.name.length<=50?r:null;
  if(!Number.isSafeInteger(r.amount)||r.amount<=0||r.amount>MAX_CENTS||typeof r.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!Number.isFinite(Date.parse(r.date)))return null;
@@ -1158,14 +1188,40 @@ const st={groups:[],group:null,members:[],rows:[],busy:false,open:false,epoch:0,
 const el=id=>document.getElementById(id), h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), ru=c=>money(c/100), today=()=>dtLocal(new Date()).slice(0,10);
 const teamService=()=>new aw.Teams(aw.client), groupTitle=t=>String(t?.name||'').replace(NAME_PREFIX,'');
 const memberActive=m=>m.confirm===true||!!m.joined;const activeMembers=()=>st.members.filter(memberActive);const admins=()=>st.members.some(m=>m.userId===user?.$id&&memberActive(m)&&m.roles?.includes('owner'));
-const labelOf=m=>m.userName||m.userEmail||'Member';
+const cleanName=n=>typeof n==='string'&&n.trim()&&!/^member$/i.test(n.trim())?n.trim().slice(0,80):'';
+const labelOf=m=>cleanName(m.userName)||cleanName(m.userId===user?.$id?user.name:'')||m.userEmail?.split('@')[0]||'User · '+String(m.userId).slice(-5);
+const ledger=(groupId,kind,data,permissions,rowId=aw.ID.unique())=>tablesDB.createRow({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,rowId,data:{groupId,kind,payload:JSON.stringify(data)},permissions});
+const ownerRole=id=>aw.Role.team(id,'owner');
+function resolvePeople(members,rows){
+ const aliases=new Map();
+ for(const r of rows)if(r.kind==='guest'){
+ if(r.linked)aliases.set(r.id,r.linked);
+ else members.push({userId:r.id,userName:r.name,guest:true,confirm:true,roles:[]})
+ }
+ for(const m of members)m.userName=cleanName(rows.find(r=>r.kind==='profile'&&r.uid===m.userId)?.name)||cleanName(m.userName)||cleanName(rows.find(r=>r.kind==='guest'&&r.linked===m.userId)?.name);
+ const key=x=>aliases.get(x)||x;
+ for(const r of rows){
+ if(r.kind==='expense'){
+ r.payer=key(r.payer);const totals=new Map();for(const x of r.shares){const id=key(x.id);totals.set(id,(totals.get(id)||0)+x.cents)}
+ r.shares=[...totals].map(([id,cents])=>({id,cents}));
+ if(Array.isArray(r.items))for(const item of r.items)if(Array.isArray(item?.people))item.people=item.people.map(key)
+ }else if(r.kind==='settlement'){r.from=key(r.from);r.to=key(r.to)}
+ }
+}
+async function publishName(id,name){
+ const uid=user.$id,role=aw.Role.user(uid);
+ await ledger(id,'profile',{uid,name},[aw.Permission.read(aw.Role.team(id)),aw.Permission.update(role),aw.Permission.delete(aw.Role.team(id))])
+}
 function names(){const map=new Map();for(const r of st.rows){if(r.names&&typeof r.names==='object')for(const [k,v] of Object.entries(r.names))if(validId(k)&&typeof v==='string')map.set(k,v.slice(0,80))}for(const m of st.members)map.set(m.userId,labelOf(m));return map}
 const displayName=(id,map=names())=>id===user?.$id?'You':map.get(id)||'Former member';
 const sharedCats=()=>[...new Set([...categories.filter(c=>c!=='Money Transfer'),...st.rows.filter(r=>r.kind==='category').map(r=>r.name),...st.rows.filter(r=>r.kind==='expense').map(r=>r.category)])].sort((a,b)=>a.localeCompare(b));
 function status(){return st.error?'<span class="sp-status error"><i class="ph ph-warning-circle"></i> '+h(st.error)+'</span>':st.lastSync?'<span class="sp-status ok">Synced '+new Date(st.lastSync).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})+'</span>':'<span class="sp-status">Connecting…</span>'}
 async function pages(fetch,key){const result=[];let cursor;for(;;){const queries=[aw.Query.limit(100)];if(cursor)queries.push(aw.Query.cursorAfter(cursor));const page=await fetch(queries);const items=page[key]||[];result.push(...items);if(items.length<100)break;cursor=items.at(-1).$id}return result}
 async function loadGroups(){return (await pages(queries=>teamService().list({queries}),'teams')).filter(t=>t.$id.startsWith(PREFIX)&&t.name.startsWith(NAME_PREFIX))}
-async function loadGroup(id){const [members,raw]=await Promise.all([pages(queries=>teamService().listMemberships({teamId:id,queries}),'memberships'),pages(queries=>tablesDB.listRows({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,queries:[aw.Query.equal('groupId',id),...queries]}),'rows')]);const rows=raw.map(r=>decode(r,id)).filter(Boolean).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.updated||'').localeCompare(String(a.updated||'')));return {members,rows,warn:raw.length-rows.length}}
+async function loadGroup(id){const [members,raw]=await Promise.all([pages(queries=>teamService().listMemberships({teamId:id,queries}),'memberships'),pages(queries=>tablesDB.listRows({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,queries:[aw.Query.equal('groupId',id),...queries]}),'rows')]);const rows=raw.map(r=>decode(r,id)).filter(Boolean).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.updated||'').localeCompare(String(a.updated||'')));if(user&&members.some(m=>m.userId===user.$id&&memberActive(m))&&!rows.some(r=>r.kind==='profile'&&r.uid===user.$id)&&cleanName(user.name)){
+ try{await publishName(id,cleanName(user.name))}catch{}
+ }
+ resolvePeople(members,rows);return {members,rows,warn:raw.length-rows.length}}
 async function refresh({quiet=false,groups=true}={}){
  if(!user||!st.open)return;
  if(st.refreshing){await st.refreshing;if(st.open&&st.epoch!==st.refreshEpoch)return refresh({quiet,groups});return}
@@ -1180,7 +1236,7 @@ async function refresh({quiet=false,groups=true}={}){
 function selectGroup(id){if(st.busy||!st.groups.some(x=>x.$id===id))return;st.epoch++;st.selected=id;st.group=null;st.rows=[];st.members=[];st.filter='';st.query='';st.tab='expenses';st.summaryMode='total';st.summaryRange='all';st.summaryFrom='';st.summaryTo='';st.error='';render();const pending=st.refreshing;Promise.resolve(pending).then(()=>refresh({groups:false}))}
 function open(id){if(!user)return;st.open=true;if(id)st.selected=id;render();refresh();clearInterval(st.timer);st.timer=setInterval(()=>{if(!document.hidden&&!st.busy&&!el('spDialog').open&&!el('spCalcDialog').open&&!['spSearch','spSummaryFrom','spSummaryTo'].includes(document.activeElement?.id))refresh({quiet:true})},15000)}
 function close(){st.open=false;st.epoch++;clearInterval(st.timer);st.refreshing=null;if(el('spDialog')?.open)el('spDialog').close();closeCalc()}
-function reset(){close();linkCache.clear();joinChecking=false;joinPromptOpen=false;Object.assign(st,{groups:[],group:null,members:[],rows:[],selected:null,filter:'',query:'',tab:'expenses',summaryMode:'total',summaryRange:'all',summaryFrom:'',summaryTo:'',lastSync:0,error:'',warn:0,busy:false});if(el('spContent')){el('spGroups').innerHTML='';el('spContent').innerHTML=''}}
+function reset(){close();contacts.clear();linkCache.clear();joinChecking=false;joinPromptOpen=false;Object.assign(st,{groups:[],group:null,members:[],rows:[],selected:null,filter:'',query:'',tab:'expenses',summaryMode:'total',summaryRange:'all',summaryFrom:'',summaryTo:'',lastSync:0,error:'',warn:0,busy:false});if(el('spContent')){el('spGroups').innerHTML='';el('spContent').innerHTML=''}}
 function empty(icon,title,detail,button=''){return '<div class="sp-empty"><i class="ph ph-'+icon+'"></i><strong>'+h(title)+'</strong><p>'+h(detail)+'</p>'+button+'</div>'}
 
 const GROUP_TYPES={home:['Home','house','#13876d','#e1f6e9'],trip:['Trip','airplane-tilt','#296dba','#e5f1ff'],couple:['Couple','heart','#d95083','#fce8ef'],personal:['Personal','piggy-bank','#ae7a24','#fff3d7'],business:['Business','briefcase','#7252c5','#eee8ff'],office:['Office','desktop','#227f9b','#e1f4f9'],sports:['Sports','basketball','#d26e36','#fff0e3'],other:['Other','users-three','#7761cf','#eeeaff']};
@@ -1202,14 +1258,14 @@ function contentRows(sum){
 }
 function render(){
  if(!st.open||!user)return;
- el('spGroupCount').textContent=st.groups.length;
+ el('page-split').classList.toggle('has-group',!!st.group);el('spGroupCount').textContent=st.groups.length;
  el('spGroups').innerHTML=st.groups.length?st.groups.map(t=>'<button type="button" class="sp-group '+(t.$id===st.selected?'selected':'')+'" aria-pressed="'+(t.$id===st.selected)+'" data-sp-group="'+h(t.$id)+'"><span aria-hidden="true" class="sp-art '+groupArt(t)+'"></span><span class="sp-group-info"><strong>'+h(groupTitle(t))+'</strong><small><i class="ph ph-users"></i> '+h(t.total??'')+' members</small></span><i class="ph ph-caret-right sp-group-arrow" aria-hidden="true"></i></button>').join(''):'<p class="sp-muted">'+(st.lastSync?'No groups yet.':'Finding groups…')+'</p>';
  if(!st.group){el('spContent').innerHTML='<div class="sp-panel sp-onboard"><div>'+status()+empty('users-three',st.error?'Group unavailable':st.selected?'Loading group…':'Your first group starts here',st.error||'Plan a trip, share household bills or keep a dinner tab with friends.',!st.selected?'<button class="primary" data-sp-action="new"><i class="ph ph-plus"></i> Create group</button>':'')+'</div><div class="sp-art trip" role="img" aria-label="Suitcases at a beach destination"></div></div>';return}
  const map=names(),sum=summarize(st.rows,activeMembers().map(m=>m.userId)),me=sum.balance.get(user.$id)||0,myShare=st.rows.filter(r=>r.kind==='expense').reduce((a,r)=>a+(r.shares.find(s=>s.id===user.$id)?.cents||0),0);
  const details=groupBreakdown(st.rows,activeMembers().map(m=>m.userId));
  const memberInfo=id=>{const p=details.get(id)||{paid:0,share:0,sent:0,received:0,net:0};return '<small class="sp-member-breakdown">Paid '+h(ru(p.paid))+' · Share '+h(ru(p.share))+'</small>'+((p.sent||p.received)?'<small class="sp-settlement-caption">'+(p.sent?'Sent '+h(ru(p.sent)):'')+(p.sent&&p.received?' · ':'')+(p.received?'Received '+h(ru(p.received)):'')+'</small>':'')};
  const memberNet=id=>{const b=details.get(id)?.net||0;return '<span class="sp-balance '+(b<0?'sp-negative':b>0?'sp-positive':'sp-neutral')+'"><span class="sp-balance-label">'+(b<0?'Owes':b>0?'Gets back':'Settled')+'</span>'+h(ru(Math.abs(b)))+'</span>'};
- const memberRows=st.members.map(m=>'<div class="sp-row">'+spAvatar(m)+'<div class="sp-copy"><strong>'+h(displayName(m.userId,map))+'</strong>'+(memberActive(m)?memberInfo(m.userId):'<small>Invitation pending</small>')+'</div>'+(memberActive(m)?memberNet(m.userId):admins()?'<button class="secondary" data-sp-revoke="'+h(m.$id)+'">Revoke</button>':'<span class="sp-pill">Pending</span>')+'</div>').join('');
+ const memberRows=st.members.map(m=>'<div class="sp-row">'+spAvatar(m)+'<div class="sp-copy"><strong>'+h(displayName(m.userId,map))+'</strong>'+(m.guest?'<small>Added manually</small>'+(admins()?'<button class="sp-mini" data-guest-share="'+h(m.userId)+'">Invite</button> <button class="sp-mini" data-guest-link="'+h(m.userId)+'">Link account</button>':''):memberActive(m)?memberInfo(m.userId):'<small>Invitation pending</small>')+'</div>'+(memberActive(m)?memberNet(m.userId):admins()?'<button class="secondary" data-sp-revoke="'+h(m.$id)+'">Revoke</button>':'<span class="sp-pill">Pending</span>')+'</div>').join('');
  const removed=[...sum.balance.entries()].filter(([id])=>!st.members.some(m=>m.userId===id)).map(([id,v])=>'<div class="sp-row"><span class="sp-avatar">?</span><div class="sp-copy"><strong>'+h(displayName(id,map))+'</strong><small>Former member</small>'+memberInfo(id)+'</div>'+memberNet(id)+'</div>').join('');
  const transfers=sum.transfers.map((t,i)=>'<div class="sp-row sp-transfer"><span class="sp-icon" style="--sp-cat-bg:#d9f4e8;--sp-cat-fg:#168060"><i class="ph ph-arrows-left-right"></i></span><div class="sp-copy"><strong>'+h(displayName(t.from,map))+' <i class="ph ph-arrow-right"></i> '+h(displayName(t.to,map))+'</strong><span class="sp-amount">'+h(ru(t.amount))+'</span></div><button class="secondary" data-sp-settle="'+i+'">Settle</button></div>').join('');
 
@@ -1219,7 +1275,7 @@ function render(){
  const peoplePanel='<div class="sp-panel"><div class="sp-header"><h3><i class="ph ph-users-three"></i> Group members</h3><span class="sp-muted">'+activeMembers().length+' joined</span></div>'+memberRows+removed+'</div>';
  const balancesPanel='<div class="sp-subgrid"><div class="sp-panel"><div class="sp-header"><h3><i class="ph ph-hand-coins"></i> Who pays whom?</h3><button class="sp-plan-copy" data-sp-action="copyPlan" title="Copy payment plan"><i class="ph ph-copy"></i> Copy</button></div>'+(transfers||empty('check-circle','All settled','No outstanding group balance.'))+'<p class="sp-muted" style="margin:10px 0 0"><i class="ph ph-info"></i> Record payments already made; no money is transferred here.</p></div>'+peoplePanel+'</div><div class="sp-how"><i class="ph ph-info"></i> Balance = amount paid − own share, adjusted for recorded settlements.</div>';
  const ownerInvite=admins()?'<button class="sp-access" data-sp-action="invite"><i class="ph ph-share-network"></i><span><strong>Invite friends</strong><small>WhatsApp, share link or email</small></span><i class="ph ph-caret-right"></i></button>':'<p class="sp-help">Ask the group owner for an invite link.</p>';
- const peopleTab='<div class="sp-people-welcome"><div class="sp-people-art"><i class="ph ph-users-three"></i></div><div><h3>Better together</h3><p>'+ (activeMembers().length<=1?'Invite friends to share expenses and see balances together.':'Manage the people who are sharing expenses with you.')+'</p></div></div>'+ownerInvite+peoplePanel+'<div class="sp-people-tools"><button class="secondary" data-sp-action="category"><i class="ph ph-tag"></i> Add shared category</button><button class="secondary" data-sp-action="export"><i class="ph ph-download-simple"></i> Export CSV</button></div>';
+ const peopleTab='<div class="sp-people-welcome"><div class="sp-people-art"><i class="ph ph-users-three"></i></div><div><h3>Better together</h3><p>'+ (activeMembers().length<=1?'Invite friends to share expenses and see balances together.':'Manage the people who are sharing expenses with you.')+'</p></div></div>'+(admins()?'<button class="primary" data-sp-action="manual">＋ Add by name</button>':'')+ownerInvite+peoplePanel+'<button class="secondary" data-sp-action="myname">Edit my group name</button>'+(admins()?'<button class="sp-danger" data-sp-action="deleteGroup">Delete group</button>':'')+'<div class="sp-people-tools"><button class="secondary" data-sp-action="category"><i class="ph ph-tag"></i> Add shared category</button><button class="secondary" data-sp-action="export"><i class="ph ph-download-simple"></i> Export CSV</button></div>';
  const activityPanel='<div class="sp-panel sp-activity-panel"><div class="sp-header"><h3><i class="ph ph-receipt"></i> Expense history</h3><span class="sp-muted">'+h(ru(sum.settled))+' settled</span></div><div class="sp-filters"><input id="spSearch" placeholder="Search expenses" value="'+h(st.query)+'" aria-label="Search shared expenses"><select id="spCategoryFilter" aria-label="Category filter"><option value="">All categories</option><option value="__settlement">Settlements</option>'+sharedCats().map(c=>'<option value="'+h(c)+'">'+h(c)+'</option>').join('')+'</select></div><div id="spActivity" class="sp-list">'+contentRows(sum)+'</div></div>';
  const firstExpense='<div class="sp-first"><div class="sp-first-pic"><i class="ph ph-receipt"></i></div><h3>Start tracking together</h3><p>Add your first bill. Pocket divides the cost and calculates who owes whom automatically.</p><button class="primary" data-sp-action="expense"><i class="ph ph-plus-circle"></i> Add first expense</button>'+(admins()&&activeMembers().length<=1?'<button class="secondary" data-sp-action="invite"><i class="ph ph-whatsapp-logo"></i> Invite friends</button>':'')+'</div>';
  const tabBody=st.tab==='actions'?peopleTab:st.tab==='summary'?summaryView():st.tab==='balances'?balancesPanel:sum.count||sum.settled?activityPanel:firstExpense;
@@ -1292,9 +1348,52 @@ async function runShareFunction(action,groupId,token){
 }
 function makeInviteUrl(id,token){return location.origin+location.pathname+'#'+new URLSearchParams({splitJoin:id,token}).toString()}
 async function copyInviteUrl(input){const value=input.value;if(!value)return;try{await navigator.clipboard.writeText(value);toast('Invite link copied')}catch{input.focus();input.select();let copied=false;try{copied=document.execCommand('copy')}catch{}toast(copied?'Invite link copied':'Select and copy the link manually')}}
-function invite(){
+const contacts=new Map();
+function ownerCheck(id){requireGroup(id);if(!admins())throw Error('Only owners can do this.')}
+function editName(){
+ const id=st.group.$id;
+ modal('My group name',field('Display name',textInput('spNickname',cleanName(activeMembers().find(m=>m.userId===user.$id)?.userName)||cleanName(user.name),'Your name',80)),'Save name',async()=>{
+ requireGroup(id);const name=cleanName(value('spNickname'));if(!name)throw Error('Enter your name.');
+ const profile=st.rows.find(r=>r.kind==='profile'&&r.uid===user.$id);
+ if(profile)await writeRow(id,'profile',{uid:user.$id,name},profile.id);else await publishName(id,name)
+ })
+}
+function manual(){
+ const id=st.group.$id;
+ modal('Add a person',field('Name',textInput('guestName','','Full name',60))+field('Email · optional','<input id="guestEmail" type="email" maxlength="254" placeholder="friend@example.com">')+field('Mobile · optional','<input id="guestPhone" type="tel" maxlength="22" placeholder="+91 98765 43210">')+'<p class="sp-help">Include them in bills immediately. Contacts are used only for sharing during this session. Choose how to send the invitation next.</p>','Add & invite',async()=>{
+ ownerCheck(id);const name=cleanName(value('guestName')),email=value('guestEmail'),raw=value('guestPhone'),number=raw.replace(/[ ()-]/g,'').replace(/^\+/,'');
+ if(!name||activeMembers().some(m=>labelOf(m).toLowerCase()===name.toLowerCase()))throw Error('Enter a distinct name.');
+ if(raw&&!/^\d{8,15}$/.test(number))throw Error('Check the mobile number.');
+ const rowId='g_'+crypto.randomUUID().replace(/-/g,''),role=ownerRole(id);
+ await ledger(id,'guest',{name},[aw.Permission.read(aw.Role.team(id)),aw.Permission.update(role),aw.Permission.delete(role)],rowId);
+ contacts.set(rowId,{email,phone:number.length===10&&!raw.startsWith('+')?'91'+number:number});
+ st.nextInvite={id:rowId,name,group:id};st.tab='actions'
+ })
+}
+function linkPerson(rowId){
+ const id=st.group.$id,person=st.rows.find(x=>x.kind==='guest'&&x.id===rowId&&!x.linked);
+ if(!person)return;
+ const list=activeMembers().filter(m=>!m.guest&&m.userId!==user.$id&&!st.rows.some(x=>x.kind==='guest'&&x.linked===m.userId)).map(m=>({id:m.userId,name:labelOf(m)+' · '+m.userId.slice(-5)}));
+ if(!list.length)return toast('Ask them to join first, then refresh People.');
+ modal('Link '+person.name,field('Joined account','<select id="guestAccount" required><option value="">Choose their account</option>'+opts(list,'')+'</select>')+'<p class="sp-help">This permanently combines their past expenses and balances. Check the account before continuing.</p>','Combine balances',async()=>{
+ ownerCheck(id);const linked=value('guestAccount');if(!list.some(x=>x.id===linked))throw Error('Select an account.');
+ await writeRow(id,'guest',{name:person.name,linked},rowId)
+ })
+}
+function deleteGroup(){
+ const id=st.group.$id,title=groupTitle(st.group);
+ modal('Delete group?', '<p class="sp-help">Everyone will lose access. Expenses, settlements and invitations will be removed permanently. Export a CSV first if needed. If interrupted, some records may already be gone.</p>'+field('Type '+title+' to confirm',textInput('confirmGroup','','Group name',60)),'Delete permanently',async()=>{
+ ownerCheck(id);if(value('confirmGroup')!==title)throw Error('Enter the exact group name.');
+ const team=await teamService().get({teamId:id});if(team.name!==NAME_PREFIX+title)throw Error('Group changed. Refresh first.');
+ const rows=await pages(queries=>tablesDB.listRows({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,queries:[aw.Query.equal('groupId',id),...queries]}),'rows');
+ for(const row of rows)if(row.groupId===id&&row.$permissions.includes('read("team:'+id+'")')){try{await tablesDB.deleteRow({databaseId:APPWRITE_DATABASE_ID,tableId:TABLE,rowId:row.$id})}catch(e){if(e.code!==404)throw e}}
+ await teamService().delete({teamId:id});linkCache.delete(user.$id+':'+id);st.groups=st.groups.filter(t=>t.$id!==id);st.selected=null;st.group=null;st.members=[];st.rows=[];st.tab='expenses';render();toast('Group deleted')
+ })
+}
+function invite(guest){
+ const contact=contacts.get(guest?.id)||{};
  const id=st.group.$id,title=groupTitle(st.group),cacheId=user.$id+':'+id;
- modal('Invite people','<div id="spLinkArea" class="sp-invite-card"><div class="sp-invite-title"><span class="sp-invite-icon"><i class="ph ph-link"></i></span><div><strong>Share a join link</strong><p>Friends can join this group after signing in to Pocket.</p></div></div><div id="spLinkStatus" class="sp-link-status" role="status">Checking link status…</div><button type="button" class="primary sp-invite-create" id="spCreateLink" disabled><i class="ph ph-link"></i> Create invite link</button><div id="spLinkActions" hidden><label class="sp-invite-label" for="spLinkUrl">Invite link</label><input type="text" id="spLinkUrl" readonly aria-label="Group invite link"><div class="sp-share-buttons"><a class="sp-wa-button" id="spWhatsApp" target="_blank" rel="noopener noreferrer"><i class="ph ph-whatsapp-logo"></i> WhatsApp</a><button class="secondary" type="button" id="spCopyLink"><i class="ph ph-copy"></i> Copy link</button><button class="secondary" type="button" id="spNativeShare" hidden><i class="ph ph-share-network"></i> Share</button></div></div><div class="sp-invite-bottom"><small><i class="ph ph-shield-check"></i> Valid for 7 days. Anyone with the link can join as a member.</small><button type="button" class="sp-link-revoke" id="spRevokeLink" hidden>Revoke link</button></div></div><div class="sp-invite-email"><strong><i class="ph ph-envelope-simple"></i> Or invite by email</strong>'+field('Email address','<input id="spInviteEmail" type="email" maxlength="254" placeholder="friend@example.com" required>')+'<p class="sp-help">Pocket will send them a secure email invitation.</p></div>','Send email',async()=>{requireGroup(id);if(!admins())throw Error('Only the group owner can invite people.');const email=value('spInviteEmail').toLowerCase();if(email===user.email.toLowerCase()||st.members.some(m=>String(m.userEmail||'').toLowerCase()===email))throw Error('This person is already in the group or has a pending invitation.');await teamService().createMembership({teamId:id,roles:['member'],email,url:location.origin+location.pathname+'?splitInvite=1'});toast('Invitation sent to '+email)});
+ modal(guest?'Invite '+guest.name:'Invite people','<div id="spLinkArea" class="sp-invite-card"><div class="sp-invite-title"><span class="sp-invite-icon"><i class="ph ph-link"></i></span><div><strong>Share a join link</strong><p>Friends can join this group after signing in to Pocket.</p></div></div><div id="spLinkStatus" class="sp-link-status" role="status">Checking link status…</div><button type="button" class="primary sp-invite-create" id="spCreateLink" disabled><i class="ph ph-link"></i> Create invite link</button><div id="spLinkActions" hidden><label class="sp-invite-label" for="spLinkUrl">Invite link</label><input type="text" id="spLinkUrl" readonly aria-label="Group invite link"><div class="sp-share-buttons"><a class="sp-wa-button" id="spWhatsApp" target="_blank" rel="noopener noreferrer"><i class="ph ph-whatsapp-logo"></i> WhatsApp</a><button class="secondary" type="button" id="spCopyLink"><i class="ph ph-copy"></i> Copy link</button><button class="secondary" type="button" id="spNativeShare" hidden><i class="ph ph-share-network"></i> Share</button></div></div><div class="sp-invite-bottom"><small><i class="ph ph-shield-check"></i> Valid for 7 days. Anyone with the link can join as a member.</small><button type="button" class="sp-link-revoke" id="spRevokeLink" hidden>Revoke link</button></div></div><div class="sp-invite-email"><strong><i class="ph ph-envelope-simple"></i> Or invite by email</strong>'+field('Email address','<input id="spInviteEmail" type="email" maxlength="254" placeholder="friend@example.com" required>')+'<p class="sp-help">Pocket will send them a secure email invitation.</p></div>','Send email',async()=>{requireGroup(id);if(!admins())throw Error('Only the group owner can invite people.');const email=value('spInviteEmail').toLowerCase();if(email===user.email.toLowerCase()||st.members.some(m=>String(m.userEmail||'').toLowerCase()===email))throw Error('This person is already in the group or has a pending invitation.');await teamService().createMembership({teamId:id,roles:['member'],email,url:location.origin+location.pathname+'?splitInvite=1'});toast('Invitation sent to '+email)});
  const area=el('spLinkArea');let active=false,busy=false;
  const mounted=()=>area.isConnected&&el('spDialog').open&&st.group?.$id===id;
  const show=(record)=>{if(!mounted())return;active=!!record.active;const cached=linkCache.get(cacheId),valid=active&&cached&&cached.generation===record.generation&&cached.expiresAt>Date.now();
@@ -1302,13 +1401,14 @@ function invite(){
   if(!active){linkCache.delete(cacheId);el('spLinkStatus').textContent='No active invite link. Create one to start sharing.';return}
   const expiry=new Date(record.expiresAt).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});
   el('spLinkStatus').textContent=valid?'Active · Expires '+expiry:'A link is active until '+expiry+'. If you no longer have it, replace it here.';
-  if(valid){const url=makeInviteUrl(id,cached.token);el('spLinkUrl').value=url;el('spWhatsApp').href='https://wa.me/?text='+encodeURIComponent('Join “'+title+'” on Pocket to split expenses together: '+url);el('spNativeShare').hidden=typeof navigator.share!=='function'}
+  if(valid){const url=makeInviteUrl(id,cached.token);el('spLinkUrl').value=url;el('spWhatsApp').href='https://wa.me/'+(contact.phone||'')+'?text='+encodeURIComponent('Join “'+title+'” on Pocket to split expenses together: '+url);el('spNativeShare').hidden=typeof navigator.share!=='function'}
  };
  const setBusy=v=>{busy=v;if(mounted()){el('spCreateLink').disabled=v;el('spRevokeLink').disabled=v}};
- async function updateStatus(){setBusy(true);try{show(await runShareFunction('status',id))}catch(e){if(mounted()){el('spLinkStatus').textContent=e.message;el('spCreateLink').disabled=false}}finally{setBusy(false)}}
+ async function updateStatus(){setBusy(true);try{const info=await runShareFunction('status',id);if(guest&&!info.active&&mounted()){requireGroup(id);const link=await runShareFunction('create',id);linkCache.set(cacheId,link);show({...link,active:true})}else show(info)}catch(e){if(mounted()){el('spLinkStatus').textContent=e.message;el('spCreateLink').disabled=false}}finally{setBusy(false)}}
  el('spCreateLink').onclick=async()=>{if(busy||!mounted())return;if(active&&!confirm('Replace the existing invite link? People using the old link will no longer be able to join.'))return;setBusy(true);try{requireGroup(id);const r=await runShareFunction('create',id);linkCache.set(cacheId,r);show({...r,active:true});toast('Invite link is ready to share')}catch(e){if(mounted())el('spLinkStatus').textContent=e.message}finally{setBusy(false)}};
  el('spRevokeLink').onclick=async()=>{if(busy||!mounted()||!confirm('Revoke this invite link? Existing members will keep access.'))return;setBusy(true);try{requireGroup(id);await runShareFunction('revoke',id);linkCache.delete(cacheId);show({active:false});toast('Invite link revoked')}catch(e){if(mounted())el('spLinkStatus').textContent=e.message}finally{setBusy(false)}};
  el('spCopyLink').onclick=()=>copyInviteUrl(el('spLinkUrl'));el('spNativeShare').onclick=async()=>{const url=el('spLinkUrl').value;if(!url||!navigator.share)return;try{await navigator.share({title:'Join '+title+' on Pocket',text:'Let’s split expenses together!',url})}catch(e){if(e.name!=='AbortError')toast('Share unavailable. Use WhatsApp or copy link.')}};
+ if(contact.email)el('spInviteEmail').value=contact.email;
  updateStatus();
 }
 async function handlePendingJoin(){
@@ -1321,7 +1421,7 @@ async function handlePendingJoin(){
   if(r.alreadyMember){clearPendingJoin();selectGroupAfterOpen(p.teamId);toast('You are already a member of this group');return}
   if(el('spDialog').open||el('spCalcDialog').open){toast('Close the open dialog, then tap Join from link.');return}
   joinPromptOpen=true;
-  modal('Join shared group','<div class="sp-join-card"><span class="sp-invite-icon"><i class="ph ph-users-three"></i></span><div><strong>'+h(r.groupName)+'</strong><p>Join this group as '+h(user.name||user.email)+'. You’ll be able to view and add shared expenses. Your personal expenses remain private.</p></div></div><p class="sp-help">Only join a group if you recognize the person who shared the invitation.</p>','Join group',async()=>{const out=await runShareFunction('join',p.teamId,p.token);if(!out.ok)throw Error('Could not join group');clearPendingJoin();joinPromptOpen=false;selectGroupAfterOpen(p.teamId);toast('Joined '+out.groupName)});
+  modal('Join shared group','<div class="sp-join-card"><span class="sp-invite-icon"><i class="ph ph-users-three"></i></span><div><strong>'+h(r.groupName)+'</strong><p>Join this group as '+h(user.name||user.email)+'. You’ll be able to view and add shared expenses. Your personal expenses remain private.</p></div></div>'+field('Your name in the group',textInput('spJoinName',cleanName(user.name),'Your name',80))+'<p class="sp-help">Only join a group if you recognize the person who shared the invitation.</p>','Join group',async()=>{const name=cleanName(value('spJoinName'));if(!name)throw Error('Enter your name.');const out=await runShareFunction('join',p.teamId,p.token);if(!out.ok)throw Error('Could not join group');let synced=true;try{await publishName(p.teamId,name)}catch{synced=false}clearPendingJoin();joinPromptOpen=false;selectGroupAfterOpen(p.teamId);toast(synced?'Joined '+out.groupName:'Joined. Set your name in People.')});
  }catch(e){if([400,404,410].includes(Number(e.code)))clearPendingJoin();toast(e.message||'Unable to open the invitation. Tap Join from link to retry.')}finally{joinChecking=false}
 }
 
@@ -1385,8 +1485,8 @@ async function revoke(membershipId){if(!st.group||st.busy||!admins()||!st.member
 function init(){
  el('spRetryJoin').onclick=handlePendingJoin;el('spDialog').addEventListener('close',()=>{if(joinPromptOpen){joinPromptOpen=false;clearPendingJoin()}});initCalc();el('spNewGroup').onclick=newGroup;el('spRefresh').onclick=()=>refresh();el('spClose').onclick=el('spCancel').onclick=()=>{if(!st.busy)el('spDialog').close()};
  el('spDialog').addEventListener('cancel',e=>{if(st.busy)e.preventDefault()});
- el('spForm').onsubmit=async e=>{e.preventDefault();if(st.busy||!st.modalAction)return;const another=st.saveAnother===true,groupId=st.selected;st.saveAnother=false;let saved=false;st.busy=true;el('spSubmit').disabled=true;if(el('spSaveAnother'))el('spSaveAnother').disabled=true;el('spError').textContent='';try{await st.modalAction();saved=true;el('spDialog').close();await refresh()}catch(err){el('spError').textContent=err.message||'Unable to save. Try again.'}finally{st.busy=false;el('spSubmit').disabled=false;if(el('spSaveAnother'))el('spSaveAnother').disabled=false}if(saved&&another&&st.group?.$id===groupId)expense()};
- el('page-split').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||st.busy)return;if(b.dataset.spGroup)selectGroup(b.dataset.spGroup);if(b.dataset.spTab){st.tab=b.dataset.spTab;render()}if(b.dataset.spSummary){st.summaryMode=b.dataset.spSummary;render()}if(b.dataset.spRange){st.summaryRange=b.dataset.spRange;render()}if(b.dataset.spAction==='export')exportGroup();if(b.dataset.spAction==='new')newGroup();if(b.dataset.spAction==='invite')invite();if(b.dataset.spAction==='expense')expense();if(b.dataset.spAction==='category')addCategory();if(b.dataset.spAction==='copyPlan')copyGroupPlan();if(b.dataset.spAction==='calc')openCalc();if(b.dataset.spEdit){const r=st.rows.find(r=>r.id===b.dataset.spEdit);if(r)expense(r)}if(b.dataset.spSettle!==undefined)settle(Number(b.dataset.spSettle));if(b.dataset.spDelete)removeRecord(b.dataset.spDelete);if(b.dataset.spRevoke)revoke(b.dataset.spRevoke)});
+ el('spForm').onsubmit=async e=>{e.preventDefault();if(st.busy||!st.modalAction)return;const another=st.saveAnother===true,groupId=st.selected;st.saveAnother=false;let saved=false;st.busy=true;el('spSubmit').disabled=true;if(el('spSaveAnother'))el('spSaveAnother').disabled=true;el('spError').textContent='';try{await st.modalAction();saved=true;el('spDialog').close();await refresh()}catch(err){el('spError').textContent=err.message||'Unable to save. Try again.'}finally{st.busy=false;el('spSubmit').disabled=false;if(el('spSaveAnother'))el('spSaveAnother').disabled=false}const next=st.nextInvite;st.nextInvite=null;if(saved&&next&&st.group?.$id===next.group)invite(next);else if(saved&&another&&st.group?.$id===groupId)expense()};
+ el('page-split').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||st.busy)return;if(b.dataset.spAction==='manual')manual();if(b.dataset.spAction==='deleteGroup')deleteGroup();if(b.dataset.spAction==='myname')editName();if(b.dataset.guestShare)invite(st.rows.find(r=>r.id===b.dataset.guestShare));if(b.dataset.guestLink)linkPerson(b.dataset.guestLink);if(b.dataset.spGroup)selectGroup(b.dataset.spGroup);if(b.dataset.spTab){st.tab=b.dataset.spTab;render()}if(b.dataset.spSummary){st.summaryMode=b.dataset.spSummary;render()}if(b.dataset.spRange){st.summaryRange=b.dataset.spRange;render()}if(b.dataset.spAction==='export')exportGroup();if(b.dataset.spAction==='new')newGroup();if(b.dataset.spAction==='invite')invite();if(b.dataset.spAction==='expense')expense();if(b.dataset.spAction==='category')addCategory();if(b.dataset.spAction==='copyPlan')copyGroupPlan();if(b.dataset.spAction==='calc')openCalc();if(b.dataset.spEdit){const r=st.rows.find(r=>r.id===b.dataset.spEdit);if(r)expense(r)}if(b.dataset.spSettle!==undefined)settle(Number(b.dataset.spSettle));if(b.dataset.spDelete)removeRecord(b.dataset.spDelete);if(b.dataset.spRevoke)revoke(b.dataset.spRevoke)});
  window.addEventListener('focus',()=>{if(st.open&&!st.busy&&!el('spDialog').open&&!el('spCalcDialog').open)refresh({quiet:true})});
 }
 let inviteTarget=null;
